@@ -1,0 +1,81 @@
+name: Deploy Admin Panel to Test
+
+on:
+  push:
+    branches:
+      - test
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-panel-test
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    name: Build & Deploy Test Panel
+    runs-on: ubuntu-latest
+    environment: test
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build Next.js app
+        env:
+          NEXT_PUBLIC_API_BASE_URL: ${{ vars.TEST_API_BASE_URL || 'https://test-api.cipsms.ir' }}
+        run: npm run build
+
+      - name: Setup SSH agent
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_KEY }}
+
+      - name: Add server host key
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -p "${{ secrets.SSH_PORT || '22' }}" -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Sync build artifacts to /opt/projects/test-panel.cipsms.ir
+        run: |
+          SSH_PORT="${{ secrets.SSH_PORT || '22' }}"
+          ssh -p "$SSH_PORT" "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" "mkdir -p /opt/projects/test-panel.cipsms.ir"
+          rsync -az --delete \
+            --include '.next/***' \
+            --include 'public/***' \
+            --include 'package.json' \
+            --include 'package-lock.json' \
+            --include 'next.config.*' \
+            --exclude '*' \
+            -e "ssh -p $SSH_PORT" \
+            ./ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:/opt/projects/test-panel.cipsms.ir/"
+
+      - name: Install prod deps & restart Test Panel service
+        run: |
+          SSH_PORT="${{ secrets.SSH_PORT || '22' }}"
+          SERVICE_NAME="${{ vars.TEST_PANEL_SERVICE || 'test-panel.cipsms.ir' }}"
+          ssh -p "$SSH_PORT" "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" "
+            set -e
+            cd /opt/projects/test-panel.cipsms.ir
+            npm ci --omit=dev
+            if [ -f docker-compose.yml ] || [ -f compose.yml ]; then
+              docker compose up -d --build
+            elif systemctl list-unit-files | grep -q \"^\${SERVICE_NAME}\.service\"; then
+              sudo systemctl restart \"\${SERVICE_NAME}\"
+            elif command -v pm2 >/dev/null 2>&1 && pm2 describe \"\${SERVICE_NAME}\" >/dev/null 2>&1; then
+              pm2 restart \"\${SERVICE_NAME}\"
+            else
+              echo 'No docker/systemd/pm2 unit found for '\${SERVICE_NAME}'; files synced.'
+            fi
+          "
