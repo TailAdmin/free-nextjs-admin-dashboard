@@ -4,6 +4,7 @@ import createNextIntlPlugin from "next-intl/plugin";
 const withNextIntl = createNextIntlPlugin();
 
 const nextConfig: NextConfig = {
+  serverExternalPackages: ["vibegarden"],
   /* config options here */
   webpack(config) {
     config.module.rules.push({
@@ -69,4 +70,12 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default withNextIntl(nextConfig);
+const appConfig = withNextIntl(nextConfig);
+
+export default process.env.NODE_ENV === "development"
+  ? async (phase: string, context: { defaultConfig: unknown }) =>
+      (await import("vibegarden/next/config")).withVibegarden(appConfig)(
+        phase,
+        context,
+      )
+  : appConfig;
